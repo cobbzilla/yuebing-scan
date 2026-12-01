@@ -1,17 +1,20 @@
 import { DEFAULT_CLOCK, ZillaClock, sleep } from "zilla-util";
-import { DestinationType } from "yuebing-model";
+import { anonymousCaller, MobilettoOrmObject } from "mobiletto-orm";
 import { YbScanConfig } from "./config.js";
 import { transformAsset } from "./transform.js";
 import { DEFAULT_UPLOAD_POLL_INTERVAL } from "./upload.js";
+import { DEFAULT_UPLOAD_TIMEOUT } from "./util.js";
 
 const DEFAULT_JOB_POLL_INTERVAL = 1000 * 60;
 
 export class YbTransformer {
     readonly config: YbScanConfig;
+    readonly caller: MobilettoOrmObject;
     readonly clock: ZillaClock;
     readonly removeLocalFiles: boolean;
     readonly transformerPollInterval: number;
     readonly uploadPollInterval: number;
+    readonly uploadTimeout: number;
 
     timeout: number | object | null = null;
     running: boolean = false;
@@ -19,6 +22,7 @@ export class YbTransformer {
 
     constructor(config: YbScanConfig) {
         this.config = config;
+        this.caller = config.caller ? config.caller : anonymousCaller();
         this.clock = config.clock ? config.clock : DEFAULT_CLOCK;
         this.removeLocalFiles = config.removeLocalFiles !== false;
         this.transformerPollInterval = config.transformerPollInterval
@@ -27,6 +31,7 @@ export class YbTransformer {
         this.uploadPollInterval = config.uploaderPollInterval
             ? config.uploaderPollInterval
             : DEFAULT_UPLOAD_POLL_INTERVAL;
+        this.uploadTimeout = config.uploadTimeout ? config.uploadTimeout : DEFAULT_UPLOAD_TIMEOUT;
     }
     start() {
         if (!this.timeout) {
@@ -49,13 +54,13 @@ const ybTransformLoop = async (xform: YbTransformer) => {
             try {
                 const jobRepo = xform.config.profileJobRepo();
                 const destRepo = xform.config.destinationRepo();
-                const destinations = (await destRepo.safeFindBy("assets", true)) as DestinationType[];
+                const destinations = (await destRepo.safeFindBy(xform.caller, "assets", true)).objects || [];
 
                 let processed = false;
                 if (!destinations || destinations.length === 0) {
                     xform.config.logger.error("ybTransformLoop: no destinations found with assets=true");
                 } else {
-                    const job = await jobRepo.safeFindFirstBy("status", "pending");
+                    const job = await jobRepo.safeFindFirstBy(xform.caller, "status", "pending");
                     if (xform.stopping) break;
                     if (job) {
                         processed = await transformAsset(xform, job, destinations);

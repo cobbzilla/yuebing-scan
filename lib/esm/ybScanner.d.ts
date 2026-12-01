@@ -1,14 +1,18 @@
 import { NapAlarm, ZillaClock } from "zilla-util";
 import { LibraryScanType } from "yuebing-model";
+import { MobilettoOrmObject } from "mobiletto-orm";
 import { MobilettoScanner, MobilettoStorageScan } from "mobiletto-orm-scan";
 import { YbScanConfig } from "./config.js";
 import { YbAnalyzer } from "./ybAnalyzer.js";
 import { YbTransformer } from "./ybTransformer.js";
 import { YbUploader } from "./ybUploader.js";
 export declare const DEFAULT_SCAN_CHECK_INTERVAL: number;
+export declare const DEFAULT_SCAN_TIMEOUT: number;
 export declare class YbScanner {
     readonly config: YbScanConfig;
+    readonly caller: MobilettoOrmObject;
     readonly scanPollInterval: number;
+    readonly scanTimeout: number;
     readonly clock: ZillaClock;
     readonly napAlarm: NapAlarm;
     readonly initTime: number;
@@ -16,7 +20,7 @@ export declare class YbScanner {
     running: boolean;
     stopping: boolean;
     readonly runScanner: boolean;
-    readonly scanner: MobilettoScanner;
+    readonly scanner: MobilettoScanner<MobilettoOrmObject>;
     readonly analyzer: YbAnalyzer;
     readonly runAnalyzer: boolean;
     readonly transformer: YbTransformer;
@@ -28,5 +32,5 @@ export declare class YbScanner {
     stop(): void;
     awaken(): void;
     scanLibrary(libScan: LibraryScanType): Promise<void>;
-    scanSource(sourceName: string, fileExt: string[]): Promise<MobilettoStorageScan>;
+    scanSource(sourceName: string, fileExt: string[]): Promise<MobilettoStorageScan<MobilettoOrmObject>>;
 }

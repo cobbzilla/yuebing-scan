@@ -87,9 +87,10 @@ export const transformAsset = async (
         xform.clock,
         xform.config.logger,
         jobRepo,
-        ProfileJobTypeDef.id(job),
+        ProfileJobTypeDef.id(job) as string,
         ProfileJobTypeDef,
         JOB_TIMEOUT,
+        xform.caller,
     );
     if (!lock) return false;
 
@@ -98,6 +99,7 @@ export const transformAsset = async (
         job.asset,
         xform.config.sourceRepo(),
         xform.clock,
+        xform.caller,
     );
     if (!downloadResult) return false; // should not happen
     const downloaded = downloadResult.outfile;
@@ -119,9 +121,12 @@ export const transformAsset = async (
     }
 
     // find analysis results
-    const analysisResults = (await jobRepo.findBy("asset", job.asset, {
-        predicate: (j) => j.analysis === true,
-    })) as ProfileJobType[];
+    const analysisResults =
+        (
+            await jobRepo.findBy(xform.caller, "asset", job.asset, {
+                predicate: (j) => j.analysis === true,
+            })
+        ).objects || [];
 
     // run the transform
     const result = await execTransform(
@@ -153,9 +158,13 @@ export const transformAsset = async (
     lock.status = "finished";
     lock.finished = xform.clock.now();
     xform.config.logger.info(`transform: updating finished profileJob: ${JSON.stringify(lock)}`);
-    jobRepo.update(lock).then((l) => {
-        xform.config.logger.info(`finished: ${JSON.stringify(l)}`);
-    });
+    try {
+        const updated = await jobRepo.update(xform.caller, lock);
+        xform.config.logger.info(`finished: ${JSON.stringify(updated)}`);
+    } catch (e) {
+        // likely a version conflict with another node; leave it for lock-expiry retry
+        xform.config.logger.error(`transform: error marking profileJob finished: ${e}`);
+    }
 
     if (xform.removeLocalFiles) {
         try {

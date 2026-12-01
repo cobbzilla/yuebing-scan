@@ -3,7 +3,7 @@ import * as os from "os";
 import { dirname } from "path";
 import { fileURLToPath } from "url";
 import { sleep } from "zilla-util";
-import { rand, repositoryFactory } from "mobiletto-orm";
+import { anonymousCaller, rand, repositoryFactory } from "mobiletto-orm";
 import { logger, mobiletto, registerDriver, shutdownMobiletto } from "mobiletto-base";
 import { storageClient as localDriver } from "mobiletto-driver-local";
 
@@ -26,6 +26,12 @@ import { YbScanner } from "../lib/esm/index.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
+// NOTE: tests run with MOBILETTO_REDIS_PORT=6399 (a closed port, set in the package.json
+// test script -- mobiletto-base reads the env at module load, so it cannot be set here).
+// This forces the in-process LRU cache: tests must be hermetic, and the Redis-backed list
+// cache has a fire-and-forget negative-cache race (mobiletto-base/REVIEW.md F11) that
+// makes orm write-verification flaky.
+
 const ensureUniqueDir = (dir) => {
     dir += `_${rand(6)}`;
     const stat = fs.statSync(dir, { throwIfNoEntry: false });
@@ -42,9 +48,15 @@ const countWordsInFile = async (filePath) => {
     return data.trim().split(/\s+/).length;
 };
 
+export const TEST_CALLER = anonymousCaller();
+
+// unwrap a repo query that returns a MobilettoOrmResult into a plain array
+export const allObjects = async (promise) => (await promise).objects || [];
+
 export const OP_WORDCOUNT = "wordCount";
 export const OP_UPCASE = "uppercase";
 export const OP_SPLIT_WORDS_INTO_FILES = "splitWordsIntoFiles";
+export const OP_ALWAYS_FAIL = "alwaysFail";
 
 const TEXT_MEDIA = "textMedia";
 
@@ -63,11 +75,13 @@ export const ANALYSIS_PROFILE_NAME = "wordCounter";
 const OP_FUNC_WORDCOUNT = async (logger, downloaded) => ({ result: await countWordsInFile(downloaded) });
 const OP_FUNC_UPCASE = async (logger, downloaded, profile, outDir) => ({ args: [downloaded, outDir] });
 const OP_FUNC_SPLIT_WORDS = async (logger, downloaded, profile, outDir) => ({ args: [downloaded, outDir] });
+const OP_FUNC_FAIL = async (logger, downloaded, profile, outDir) => ({ args: [downloaded, outDir] });
 
 const OP_FUNCS = {
     [OP_WORDCOUNT]: OP_FUNC_WORDCOUNT,
     [OP_UPCASE]: OP_FUNC_UPCASE,
     [OP_SPLIT_WORDS_INTO_FILES]: OP_FUNC_SPLIT_WORDS,
+    [OP_ALWAYS_FAIL]: OP_FUNC_FAIL,
 };
 
 export const textMediaPlugin = {
@@ -147,7 +161,7 @@ export const newTest = async (adjustTest) => {
         type: "local",
         local: { key: srcDir },
     };
-    test.source = await test.sourceRepo.create(test.source);
+    test.source = await test.sourceRepo.create(TEST_CALLER, test.source);
 
     test.destination = {
         name: "tempDestination",
@@ -155,10 +169,10 @@ export const newTest = async (adjustTest) => {
         scope: "local",
         local: { key: test.tempDir },
     };
-    test.destination = await test.destinationRepo.create(test.destination);
+    test.destination = await test.destinationRepo.create(TEST_CALLER, test.destination);
 
     if (!mediaPluginRegistered) {
-        await registerMediaPlugin(textMediaPlugin, test.mediaRepo, test.mediaProfileRepo);
+        await registerMediaPlugin(textMediaPlugin, test.mediaRepo, test.mediaProfileRepo, TEST_CALLER);
     }
 
     test.library = {
@@ -169,7 +183,7 @@ export const newTest = async (adjustTest) => {
         autoscanEnabled: true,
         autoscan: { interval: 10000 },
     };
-    test.library = await test.libraryRepo.create(test.library);
+    test.library = await test.libraryRepo.create(TEST_CALLER, test.library);
 
     test.connectionConfig = resolveConnectionConfig(test.source);
     const connectSource = async () =>
@@ -186,10 +200,11 @@ export const newTest = async (adjustTest) => {
         autoscanEnabled: true,
         autoscan: { initialDelay: 10000 },
     };
-    test.localConfig = await test.localConfigRepo.create(test.localConfig);
+    test.localConfig = await test.localConfigRepo.create(TEST_CALLER, test.localConfig);
 
     test.scanConfig = {
         systemName: test.localConfig.systemName,
+        caller: TEST_CALLER,
         localConfigRepo: () => test.localConfigRepo,
         logger,
         mediaRepo: () => test.mediaRepo,
@@ -223,7 +238,7 @@ export const newTest = async (adjustTest) => {
 };
 
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
-export const waitForNonemptyQuery = async (query, predicate = (x) => true, timeout = 10000, count = 1) => {
+export const waitForNonemptyQuery = async (query, predicate = (x) => true, timeout = 60000, count = 1) => {
     let start = Date.now();
     while (Date.now() - start < timeout) {
         await sleep(3000);

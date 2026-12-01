@@ -1,7 +1,9 @@
 import { ZillaClock } from "zilla-util";
+import { MobilettoOrmObject } from "mobiletto-orm";
 import { YbScanConfig } from "./config.js";
 export declare class YbUploader {
     readonly config: YbScanConfig;
+    readonly caller: MobilettoOrmObject;
     readonly clock: ZillaClock;
     readonly removeLocalFiles: boolean;
     readonly uploaderPollInterval: number;

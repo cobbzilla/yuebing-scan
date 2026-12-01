@@ -1,6 +1,6 @@
 import * as fs from "fs";
 import { DEFAULT_CLOCK, ZillaClock, sleep } from "zilla-util";
-import { MobilettoOrmRepository } from "mobiletto-orm";
+import { anonymousCaller, MobilettoOrmObject, MobilettoOrmRepository } from "mobiletto-orm";
 import { UploadJobType, UploadJobTypeDef } from "yuebing-model";
 import { destinationPath } from "yuebing-media";
 import { connectVolume } from "yuebing-server-util";
@@ -12,6 +12,7 @@ const DEFAULT_UPLOAD_POLL_INTERVAL = 1000 * 60;
 
 export class YbUploader {
     readonly config: YbScanConfig;
+    readonly caller: MobilettoOrmObject;
     readonly clock: ZillaClock;
     readonly removeLocalFiles: boolean;
     readonly uploaderPollInterval: number;
@@ -22,6 +23,7 @@ export class YbUploader {
 
     constructor(config: YbScanConfig) {
         this.config = config;
+        this.caller = config.caller ? config.caller : anonymousCaller();
         this.clock = config.clock ? config.clock : DEFAULT_CLOCK;
         this.removeLocalFiles = config.removeLocalFiles !== false;
         this.uploaderPollInterval = config.uploaderPollInterval
@@ -31,7 +33,7 @@ export class YbUploader {
     start() {
         if (!this.timeout) {
             if (this.running) {
-                this.config.logger.info(`YbTransformer.start: already running (but timeout was null?)`);
+                this.config.logger.info(`YbUploader.start: already running (but timeout was null?)`);
             } else {
                 this.running = true;
                 this.timeout = setTimeout(() => ybUploadLoop(this), 1);
@@ -49,7 +51,7 @@ const ybUploadLoop = async (uploader: YbUploader) => {
             let processed = false;
             try {
                 const uploadJobRepo = uploader.config.uploadJobRepo();
-                const job = await uploadJobRepo.safeFindFirstBy("status", "pending");
+                const job = await uploadJobRepo.safeFindFirstBy(uploader.caller, "status", "pending");
                 if (uploader.stopping) break;
                 if (job) {
                     // set lock timeout based on file size
@@ -58,9 +60,10 @@ const ybUploadLoop = async (uploader: YbUploader) => {
                         uploader.clock,
                         uploader.config.logger,
                         uploadJobRepo,
-                        UploadJobTypeDef.id(job),
+                        UploadJobTypeDef.id(job) as string,
                         UploadJobTypeDef,
                         transferTimeout(job.size),
+                        uploader.caller,
                     );
                     if (lock) {
                         processed = await uploadAsset(uploader, lock, uploadJobRepo);
@@ -87,10 +90,11 @@ const ybUploadLoop = async (uploader: YbUploader) => {
 const uploadAsset = async (
     uploader: YbUploader,
     job: UploadJobType,
-    uploadJobRepo: MobilettoOrmRepository<UploadJobType>,
+    uploadJobRepo: MobilettoOrmRepository<UploadJobType, MobilettoOrmObject>,
 ): Promise<boolean> => {
     const destRepo = uploader.config.destinationRepo();
-    const dest = await destRepo.findById(job.destination);
+    // the destination holds live credentials: read it unredacted
+    const dest = await destRepo.findById(uploader.caller, job.destination, { noRedact: true });
     const destPath = destinationPath(job.asset, job.media, job.profile, job.localPath);
     const connResult = await connectVolume(dest);
     if (connResult.error || !connResult.connection) {
@@ -110,7 +114,7 @@ const uploadAsset = async (
     job.owner = uploader.config.systemName; // should be the same, but whatever
     job.status = "finished";
     job.finished = uploader.clock.now();
-    job = await uploadJobRepo.update(job);
+    job = await uploadJobRepo.update(uploader.caller, job);
     uploader.config.logger.info(`finished: ${JSON.stringify(job)}`);
 
     if (uploader.removeLocalFiles) {

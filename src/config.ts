@@ -1,6 +1,6 @@
 import { ZillaClock } from "zilla-util";
 import { MobilettoLogger } from "mobiletto-common";
-import { MobilettoOrmRepository } from "mobiletto-orm";
+import { MobilettoOrmObject, MobilettoOrmRepository } from "mobiletto-orm";
 import {
     SourceAssetType,
     LibraryScanType,
@@ -19,17 +19,20 @@ import { MobilettoConnection } from "mobiletto-base";
 export type YbScanConfig = {
     systemName: string;
     logger: MobilettoLogger;
-    localConfigRepo: () => MobilettoOrmRepository<LocalConfigType>;
-    mediaRepo: () => MobilettoOrmRepository<MediaType>;
-    mediaProfileRepo: () => MobilettoOrmRepository<MediaProfileType>;
-    libraryRepo: () => MobilettoOrmRepository<LibraryType>;
-    libraryScanRepo: () => MobilettoOrmRepository<LibraryScanType>;
-    sourceScanRepo: () => MobilettoOrmRepository<SourceScanType>;
-    sourceRepo: () => MobilettoOrmRepository<SourceType>;
-    destinationRepo: () => MobilettoOrmRepository<DestinationType>;
-    sourceAssetRepo: () => MobilettoOrmRepository<SourceAssetType>;
-    profileJobRepo: () => MobilettoOrmRepository<ProfileJobType>;
-    uploadJobRepo: () => MobilettoOrmRepository<UploadJobType>;
+    /** caller passed to every mobiletto-orm repository call (and to the storage scanner).
+     * Defaults to mobiletto-orm's anonymous caller; pass a system account to attribute writes. */
+    caller?: MobilettoOrmObject;
+    localConfigRepo: () => MobilettoOrmRepository<LocalConfigType, MobilettoOrmObject>;
+    mediaRepo: () => MobilettoOrmRepository<MediaType, MobilettoOrmObject>;
+    mediaProfileRepo: () => MobilettoOrmRepository<MediaProfileType, MobilettoOrmObject>;
+    libraryRepo: () => MobilettoOrmRepository<LibraryType, MobilettoOrmObject>;
+    libraryScanRepo: () => MobilettoOrmRepository<LibraryScanType, MobilettoOrmObject>;
+    sourceScanRepo: () => MobilettoOrmRepository<SourceScanType, MobilettoOrmObject>;
+    sourceRepo: () => MobilettoOrmRepository<SourceType, MobilettoOrmObject>;
+    destinationRepo: () => MobilettoOrmRepository<DestinationType, MobilettoOrmObject>;
+    sourceAssetRepo: () => MobilettoOrmRepository<SourceAssetType, MobilettoOrmObject>;
+    profileJobRepo: () => MobilettoOrmRepository<ProfileJobType, MobilettoOrmObject>;
+    uploadJobRepo: () => MobilettoOrmRepository<UploadJobType, MobilettoOrmObject>;
     connectSource: (name: string) => Promise<MobilettoConnection>;
     downloadDir: string;
     assetDir: string;
@@ -38,9 +41,15 @@ export type YbScanConfig = {
     analyzerPollInterval?: number;
     transformerPollInterval?: number;
     uploaderPollInterval?: number;
+    /** how long scanSource waits for a storage scan to complete before giving up (default 24h) */
+    scanTimeout?: number;
+    /** how long uploadFiles waits for the upload jobs it created to finish (default 4h) */
+    uploadTimeout?: number;
     runScanner?: boolean;
     runAnalyzer?: boolean;
     runTransformer?: boolean;
     runUploader?: boolean;
+    /** when false, the YbScanner constructor does not auto-start the daemons; call start() yourself */
+    autoStart?: boolean;
     removeLocalFiles?: boolean;
 };

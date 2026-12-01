@@ -1,9 +1,10 @@
 import fs from "fs";
+import { ZillaClock } from "zilla-util";
 import { basename, sha } from "mobiletto-orm-typedef";
 import { ProfileJobType, SourceAssetType, UploadJobType } from "yuebing-model";
 import { ApplyProfileResponse, ParsedProfile } from "yuebing-media";
 import { MobilettoLogger } from "mobiletto-common";
-import { MobilettoOrmRepository } from "mobiletto-orm";
+import { MobilettoOrmObject, MobilettoOrmRepository } from "mobiletto-orm";
 
 export const prepareOutputDir = (assetDir: string, downloaded: string, profile: ParsedProfile): string => {
     const outDir = `${assetDir}/${profile.name}/${sha(downloaded)}`;
@@ -20,10 +21,13 @@ export const profileJobName = (sourceAsset: SourceAssetType, profile: ParsedProf
 export type TransformerDaemonType = {
     config: {
         logger: MobilettoLogger;
-        uploadJobRepo: () => MobilettoOrmRepository<UploadJobType>;
+        uploadJobRepo: () => MobilettoOrmRepository<UploadJobType, MobilettoOrmObject>;
     };
+    caller: MobilettoOrmObject;
+    clock: ZillaClock;
     stopping: boolean;
     uploadPollInterval: number;
+    uploadTimeout: number;
 };
 
 export type TransformResult = {
@@ -34,6 +38,8 @@ export type TransformResult = {
 
 const MIN_XFER_TIMEOUT = 1000 * 60; // 1 minute
 const MAX_XFER_TIMEOUT = 1000 * 60 * 60 * 4; // 4 hours
+
+export const DEFAULT_UPLOAD_TIMEOUT = MAX_XFER_TIMEOUT;
 
 const MIN_BANDWIDTH = 500 * 1000; // ~500Kbps
 

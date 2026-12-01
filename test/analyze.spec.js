@@ -1,6 +1,6 @@
 import { before, after, describe, it } from "mocha";
 import { expect } from "chai";
-import { waitForNonemptyQuery, newTest, cleanupTest } from "./setup.js";
+import { allObjects, waitForNonemptyQuery, newTest, cleanupTest, TEST_CALLER } from "./setup.js";
 
 let test;
 
@@ -11,14 +11,18 @@ before(async () => {
 describe("analyze test", async () => {
     it("should scan a directory, discover an asset, and analyze it", async () => {
         // wait for scanner to create sourceAsset with status==pending
-        const scanned = await waitForNonemptyQuery(() => test.sourceAssetRepo.findAll(), undefined, 20000);
+        const scanned = await waitForNonemptyQuery(
+            () => allObjects(test.sourceAssetRepo.findAll(TEST_CALLER)),
+            undefined,
+            20000,
+        );
         expect(scanned).is.not.null;
         expect(scanned.length).eq(1);
         expect(scanned[0].name).eq(test.assetName);
 
         // wait for analyzer to update sourceAsset with status==finished
         const finishedScans = await waitForNonemptyQuery(
-            () => test.sourceAssetRepo.findAll(),
+            () => allObjects(test.sourceAssetRepo.findAll(TEST_CALLER)),
             (a) => a.status === "finished",
         );
         expect(finishedScans).is.not.null;
@@ -26,7 +30,7 @@ describe("analyze test", async () => {
         expect(finishedScans[0].name).eq(test.assetName);
 
         // when the source asset is finished, the analysis profile should also be finished
-        const analyzed = await test.profileJobRepo.safeFindBy("asset", test.assetName);
+        const analyzed = await allObjects(test.profileJobRepo.safeFindBy(TEST_CALLER, "asset", test.assetName));
         expect(analyzed).is.not.null;
         expect(analyzed.length).eq(1);
         expect(analyzed[0].asset).eq(test.assetName);

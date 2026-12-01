@@ -1,18 +1,22 @@
 import { DEFAULT_CLOCK, ZillaClock, sleep } from "zilla-util";
+import { anonymousCaller, MobilettoOrmObject } from "mobiletto-orm";
 import { SourceAssetType, SourceAssetTypeDef } from "yuebing-model";
 import { YbScanConfig } from "./config.js";
 import { acquireLock } from "./lock.js";
 import { analyzeSourceAsset } from "./analyze.js";
 import { DEFAULT_UPLOAD_POLL_INTERVAL } from "./upload.js";
+import { DEFAULT_UPLOAD_TIMEOUT } from "./util.js";
 
 const DOWNLOAD_LOCK_TIMEOUT = 1000 * 60 * 60; // 1 hour
 const DEFAULT_ANALYZER_POLL_INTERVAL = 1000 * 60;
 
 export class YbAnalyzer {
     readonly config: YbScanConfig;
+    readonly caller: MobilettoOrmObject;
     readonly clock: ZillaClock;
     readonly analyzerPollInterval: number;
     readonly uploadPollInterval: number;
+    readonly uploadTimeout: number;
 
     timeout: number | object | null = null;
     running: boolean = false;
@@ -21,6 +25,7 @@ export class YbAnalyzer {
 
     constructor(config: YbScanConfig) {
         this.config = config;
+        this.caller = config.caller ? config.caller : anonymousCaller();
         this.clock = config.clock ? config.clock : DEFAULT_CLOCK;
         this.analyzerPollInterval = config.analyzerPollInterval
             ? config.analyzerPollInterval
@@ -28,6 +33,7 @@ export class YbAnalyzer {
         this.uploadPollInterval = config.uploaderPollInterval
             ? config.uploaderPollInterval
             : DEFAULT_UPLOAD_POLL_INTERVAL;
+        this.uploadTimeout = config.uploadTimeout ? config.uploadTimeout : DEFAULT_UPLOAD_TIMEOUT;
     }
     start() {
         if (!this.timeout) {
@@ -49,9 +55,10 @@ export class YbAnalyzer {
             this.clock,
             this.config.logger,
             lockRepo,
-            SourceAssetTypeDef.id(asset),
+            SourceAssetTypeDef.id(asset) as string,
             SourceAssetTypeDef,
             DOWNLOAD_LOCK_TIMEOUT,
+            this.caller,
         );
         if (!lock) return false;
 
@@ -61,9 +68,13 @@ export class YbAnalyzer {
             lock.status = "finished";
             lock.finished = this.clock.now();
             this.config.logger.info(`analyze: updating finished sourceAsset: ${JSON.stringify(lock)}`);
-            lockRepo.update(lock).then((l) => {
-                this.config.logger.info(`finished: ${JSON.stringify(l)}`);
-            });
+            try {
+                const updated = await lockRepo.update(this.caller, lock);
+                this.config.logger.info(`finished: ${JSON.stringify(updated)}`);
+            } catch (e) {
+                // likely a version conflict with another node; leave it for lock-expiry retry
+                this.config.logger.error(`analyze: error marking sourceAsset finished: ${e}`);
+            }
             return true;
         } else {
             this.config.logger.error(`analyze: analyzeSourceAsset error: sourceAsset=${JSON.stringify(lock)}`);
@@ -77,7 +88,7 @@ const ybAnalyzeLoop = async (analyzer: YbAnalyzer) => {
         while (!analyzer.stopping) {
             try {
                 const srcAssetRepo = analyzer.config.sourceAssetRepo();
-                const pendingAssets = await srcAssetRepo.safeFindFirstBy("status", "pending");
+                const pendingAssets = await srcAssetRepo.safeFindFirstBy(analyzer.caller, "status", "pending");
                 if (analyzer.stopping) break;
                 let processed = false;
                 if (pendingAssets) {

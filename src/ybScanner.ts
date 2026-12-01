@@ -1,8 +1,8 @@
 import { DEFAULT_CLOCK, NapAlarm, ZillaClock, sleep } from "zilla-util";
 import { MobilettoMetadata } from "mobiletto-common";
-import { SourceAssetType, LibraryScanType, LibraryType, MediaType, LibraryScanTypeDef } from "yuebing-model";
-import { MobilettoOrmObject } from "mobiletto-orm";
-import { MobilettoScanner, MobilettoStorageScan } from "mobiletto-orm-scan";
+import { SourceAssetType, LibraryScanType, MediaType, LibraryScanTypeDef } from "yuebing-model";
+import { anonymousCaller, MobilettoOrmObject, MobilettoOrmRepository } from "mobiletto-orm";
+import { MobilettoScanLock, MobilettoScanner, MobilettoStorageScan } from "mobiletto-orm-scan";
 import { ASSET_SEP } from "yuebing-media";
 import { YbScanConfig } from "./config.js";
 import { acquireLock } from "./lock.js";
@@ -13,9 +13,14 @@ import { YbUploader } from "./ybUploader.js";
 
 export const DEFAULT_SCAN_CHECK_INTERVAL = 1000 * 60 * 10;
 
+// storage scans walk entire sources, so the default deadline is generous
+export const DEFAULT_SCAN_TIMEOUT = 1000 * 60 * 60 * 24;
+
 export class YbScanner {
     readonly config: YbScanConfig;
+    readonly caller: MobilettoOrmObject;
     readonly scanPollInterval: number;
+    readonly scanTimeout: number;
     readonly clock: ZillaClock;
     readonly napAlarm: NapAlarm;
     readonly initTime: number;
@@ -25,7 +30,7 @@ export class YbScanner {
     stopping: boolean = false;
 
     readonly runScanner: boolean;
-    readonly scanner: MobilettoScanner;
+    readonly scanner: MobilettoScanner<MobilettoOrmObject>;
     readonly analyzer: YbAnalyzer;
     readonly runAnalyzer: boolean;
     readonly transformer: YbTransformer;
@@ -35,11 +40,18 @@ export class YbScanner {
 
     constructor(config: YbScanConfig) {
         this.config = config;
+        this.caller = config.caller ? config.caller : anonymousCaller();
         this.scanPollInterval = config.scanPollInterval ? config.scanPollInterval : DEFAULT_SCAN_CHECK_INTERVAL;
+        this.scanTimeout = config.scanTimeout ? config.scanTimeout : DEFAULT_SCAN_TIMEOUT;
         this.clock = config.clock ? config.clock : DEFAULT_CLOCK;
         this.napAlarm = { wake: false };
         this.initTime = this.clock.now();
-        this.scanner = new MobilettoScanner(this.config.systemName, this.scanPollInterval, this.clock);
+        this.scanner = new MobilettoScanner<MobilettoOrmObject>(
+            this.caller,
+            this.config.systemName,
+            this.scanPollInterval,
+            this.clock,
+        );
         this.runScanner = this.config.runScanner !== false;
         this.analyzer = new YbAnalyzer(this.config);
         this.runAnalyzer = this.config.runAnalyzer !== false;
@@ -47,7 +59,7 @@ export class YbScanner {
         this.runTransformer = this.config.runTransformer !== false;
         this.uploader = new YbUploader(this.config);
         this.runUploader = this.config.runUploader !== false;
-        this.start();
+        if (this.config.autoStart !== false) this.start();
     }
 
     start() {
@@ -82,7 +94,7 @@ export class YbScanner {
         const lockTimeout = 1000 * 60;
         let hasError = false;
         try {
-            const lib = await this.config.libraryRepo().safeFindById(libScan.library);
+            const lib = await this.config.libraryRepo().safeFindById(this.caller, libScan.library);
             if (!lib) {
                 this.config.logger.error(
                     `scanLibrary: system=${this.config.systemName} lib=${libScan.library} error=library_not_found`,
@@ -97,6 +109,7 @@ export class YbScanner {
                 libScan.scanId,
                 LibraryScanTypeDef,
                 lockTimeout,
+                this.caller,
             );
             if (!lock) {
                 this.config.logger.debug(
@@ -110,14 +123,19 @@ export class YbScanner {
             const sourceScans: Promise<void>[] = [];
             for (const s of lib.sources) {
                 const foundMedia: Record<string, MediaType> = {
-                    [lib.media]: await this.config.mediaRepo().findById(lib.media),
+                    [lib.media]: await this.config.mediaRepo().findById(this.caller, lib.media),
                 };
-                const otherLibs = (await this.config.libraryRepo().safeFindBy("sources", s, {
-                    predicate: (x: MobilettoOrmObject) => x.name !== lib.name,
-                })) as LibraryType[];
+                const otherLibs =
+                    (
+                        await this.config.libraryRepo().safeFindBy(this.caller, "sources", s, {
+                            predicate: (x: MobilettoOrmObject) => x.name !== lib.name,
+                        })
+                    ).objects || [];
                 for (const otherLib of otherLibs) {
                     if (!foundMedia[otherLib.media]) {
-                        foundMedia[otherLib.media] = await this.config.mediaRepo().findById(otherLib.media);
+                        foundMedia[otherLib.media] = await this.config
+                            .mediaRepo()
+                            .findById(this.caller, otherLib.media);
                     }
                 }
                 const fileExt = [
@@ -156,12 +174,13 @@ export class YbScanner {
                 lock.finished = this.clock.now();
                 lock.errorCount = hasError ? (lock.errorCount ? lock.errorCount + 1 : 1) : 0;
                 this.config.logger.info(`scanLibrary: updating finished libraryScan: ${JSON.stringify(lock)}`);
-                this.config
-                    .libraryScanRepo()
-                    .update(lock)
-                    .then((l: LibraryScanType) => {
-                        this.config.logger.info(`finished: ${JSON.stringify(l)}`);
-                    });
+                try {
+                    const updated = await this.config.libraryScanRepo().update(this.caller, lock);
+                    this.config.logger.info(`finished: ${JSON.stringify(updated)}`);
+                } catch (e) {
+                    // likely a version conflict with another node; leave it for lock-expiry retry
+                    this.config.logger.error(`scanLibrary: error marking libraryScan finished: ${e}`);
+                }
             }
         }
     }
@@ -171,9 +190,14 @@ export class YbScanner {
         let success = false;
         let done = false;
         let error = undefined;
-        const scan: MobilettoStorageScan = {
+        const scan: MobilettoStorageScan<MobilettoOrmObject> = {
+            caller: this.caller,
             name: sourceName,
-            lockRepository: () => this.config.sourceScanRepo(),
+            lockRepository: () =>
+                this.config.sourceScanRepo() as unknown as MobilettoOrmRepository<
+                    MobilettoScanLock,
+                    MobilettoOrmObject
+                >,
             source,
             ext: fileExt,
             recursive: true,
@@ -181,7 +205,7 @@ export class YbScanner {
                 const fullName = sourceName + ASSET_SEP + meta.name;
                 try {
                     const sourceAssetRepo = this.config.sourceAssetRepo();
-                    if (!(await sourceAssetRepo.safeFindById(fullName))) {
+                    if (!(await sourceAssetRepo.safeFindById(this.caller, fullName))) {
                         const asset: SourceAssetType = {
                             name: fullName,
                             source: sourceName,
@@ -189,7 +213,7 @@ export class YbScanner {
                             status: "pending",
                         };
                         this.config.logger.info(`YbScanner: creating sourceAsset: ${JSON.stringify(asset)}`);
-                        await sourceAssetRepo.create(asset);
+                        await sourceAssetRepo.create(this.caller, asset);
                     }
                 } catch (e) {
                     this.config.logger.warn(`error creating SourceAsset name=${fullName} error=${e}`);
@@ -200,10 +224,26 @@ export class YbScanner {
             error: (e: Error | unknown) => (error = e),
             done: () => (done = true),
         };
-        this.scanner.addScan(scan);
-        while (!done) {
+        try {
+            this.scanner.addScan(scan);
+        } catch (e) {
+            // a duplicate scan name means this source is already being scanned
+            // (two libraries can share a source) -- not an error (REVIEW.md SC3)
+            this.config.logger.info(`scanSource: source=${sourceName} already being scanned: ${e}`);
+            return scan;
+        }
+        const scanStart = this.clock.now();
+        while (!done && !this.stopping) {
+            if (this.clock.now() - scanStart > this.scanTimeout) {
+                this.config.logger.error(`scanSource: timeout after ${this.scanTimeout}ms for source=${sourceName}`);
+                throw new Error(`scanSource: timeout for source=${sourceName}`);
+            }
             // todo: check progress somehow?
             await sleep(1000);
+        }
+        if (!done && this.stopping) {
+            this.config.logger.warn(`scanSource: stopped before scan completed: source=${sourceName}`);
+            return scan;
         }
         if (error) {
             this.config.logger.error(`scanSource error: ${error}`);

@@ -1,6 +1,6 @@
 import fs from "fs";
 import { ZillaClock, sleep } from "zilla-util";
-import { MobilettoOrmRepository } from "mobiletto-orm";
+import { MobilettoOrmObject, MobilettoOrmRepository } from "mobiletto-orm";
 import { sha } from "mobiletto-orm-typedef";
 import { MobilettoConnection } from "mobiletto-base";
 import { SourceAssetType, SourceType } from "yuebing-model";
@@ -16,27 +16,31 @@ export type DownloadAssetResult = {
 export const downloadSourceAsset = async (
     downloadDir: string,
     sourceAsset: SourceAssetType | string,
-    sourceRepo: MobilettoOrmRepository<SourceType>,
+    sourceRepo: MobilettoOrmRepository<SourceType, MobilettoOrmObject>,
     clock: ZillaClock,
+    caller: MobilettoOrmObject,
 ): Promise<DownloadAssetResult | null> => {
-    const assetName = typeof sourceAsset === "string" ? assetPath(sourceAsset) : sourceAsset.name;
-    if (!assetName) return null; // should never happen
+    // normalize once: both the analyzer (object) and the transformer (string) pass
+    // the full asset name (<source>~<path>), so the cache key and source path are
+    // derived identically for both -- see REVIEW.md SC4
+    const fullName = typeof sourceAsset === "string" ? sourceAsset : sourceAsset.name;
+    if (!fullName) return null; // should never happen
 
     const sourceName = typeof sourceAsset === "string" ? assetSource(sourceAsset) : sourceAsset.source;
-
-    const ext = fileExtWithDot(assetName);
-    const srcPath = assetPath(assetName);
-    const outfile = downloadDir + "/downloaded_" + sha(assetName) + ext;
+    const srcPath = assetPath(fullName);
+    const ext = fileExtWithDot(srcPath);
+    const outfile = downloadDir + "/downloaded_" + sha(fullName) + ext;
     let outfileStat = fs.statSync(outfile, { throwIfNoEntry: false });
-    const source = await sourceRepo.findById(sourceName);
+    // the source holds live credentials: read it unredacted (volume secrets are redacted by default)
+    const source = await sourceRepo.findById(caller, sourceName, { noRedact: true });
     const connResult = await connectVolume(source);
     if (connResult.error || !connResult.connection) {
-        throw new Error(`downloadSourceAsset(${sourceAsset}): error creating connection: ${connResult.error}`);
+        throw new Error(`downloadSourceAsset(${fullName}): error creating connection: ${connResult.error}`);
     }
     const conn = connResult.connection;
     const meta = await conn.metadata(srcPath);
     if (!meta.size) {
-        throw new Error(`downloadSourceAsset(${sourceAsset}): meta.size was not defined`);
+        throw new Error(`downloadSourceAsset(${fullName}): meta.size was not defined`);
     }
     if (outfileStat) {
         const timeout = transferTimeout(meta.size);
@@ -53,10 +57,19 @@ export const downloadSourceAsset = async (
         // must have timed out, overwrite file
     }
 
-    // download file
+    // download file; on failure, close the fd and remove the partial file so other
+    // callers' stat-polling does not mistake it for an in-progress download
     const fd = fs.openSync(outfile, "w", 0o600);
-    await conn.read(srcPath, (chunk: Buffer) => fs.writeSync(fd, chunk));
-    fs.closeSync(fd);
+    let downloadOk = false;
+    try {
+        await conn.read(srcPath, (chunk: Buffer) => fs.writeSync(fd, chunk));
+        downloadOk = true;
+    } finally {
+        fs.closeSync(fd);
+        if (!downloadOk) {
+            fs.rmSync(outfile, { force: true });
+        }
+    }
 
     return { outfile, conn };
 };

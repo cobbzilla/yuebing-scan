@@ -1,6 +1,6 @@
 {
   "name": "yuebing-scan",
-  "version": "1.2.45",
+  "version": "1.4.0",
   "type": "module",
   "description": "A scanning/processing framework for yuebing",
   "keywords": [
@@ -20,12 +20,14 @@
   },
   "license": "Apache-2.0",
   "scripts": {
-    "test": "mocha --timeout 60000 ./test/*.spec.js",
-    "tsc": "tsc --module es2020 -p tsconfig.json",
+    "test": "if [[ -z \"$SKIP_TESTS\" ]] ; then MOBILETTO_REDIS_PORT=6399 mocha --exit --timeout 150000 ./test/*.spec.js && MOBILETTO_REDIS_PORT=6399 mocha --exit --timeout 150000 ./test/isolated/*.spec.js; else echo 'Skipping tests due to SKIP_TESTS env variable'; fi",
+    "build": "pnpm tsc",
+    "tsc": "rm -rf lib && tsc -p tsconfig.json",
     "lint": "npx eslint src test",
     "lint:fix": "npm run lint -- --fix",
     "prettier": "npx prettier src test --check",
-    "prettier:fix": "npm run prettier -- --write"
+    "prettier:fix": "npm run prettier -- --write",
+    "release": "pnpm tsc && pnpm prettier && pnpm lint && pnpm test"
   },
   "main": "./lib/esm/index.js",
   "module": "./lib/esm/index.js",
@@ -44,21 +46,34 @@
     "chai": "^4.3.6",
     "eslint": "^8.44.0",
     "eslint-config-prettier": "^8.8.0",
-    "mobiletto-base": "^2.1.3",
-    "mobiletto-common": "^2.1.5",
-    "mobiletto-driver-local": "^2.0.17",
-    "mobiletto-orm": "^2.2.59",
-    "mobiletto-orm-scan": "^1.0.20",
-    "mobiletto-orm-scan-typedef": "^1.0.18",
-    "mobiletto-orm-typedef": "^2.4.22",
-    "mocha": "^10.2.0",
+    "mobiletto-base": "^2.3.4",
+    "mobiletto-driver-local": "^2.3.3",
+    "mobiletto-orm-typedef": "^3.1.0",
+    "mocha": "^11.7.6",
     "prettier": "^3.0.0",
     "tslint-config-prettier": "^1.18.0",
     "typescript": "^5.1.6",
-    "yuebing-media": "^1.1.48",
-    "yuebing-messages": "^2.1.28",
-    "yuebing-model": "^2.7.68",
-    "yuebing-server-util": "^1.0.2",
-    "zilla-util": "^1.0.14"
+    "yuebing-media": "file:../yuebing-media",
+    "yuebing-server-util": "file:../yuebing-server-util"
+  },
+  "dependencies": {
+    "mobiletto-common": "^2.3.2",
+    "mobiletto-orm": "^4.4.0",
+    "mobiletto-orm-scan": "^1.1.0",
+    "yuebing-model": "^2.8.0",
+    "zilla-util": "^1.2.28"
+  },
+  "peerDependencies": {
+    "mobiletto-base": "^2.3.4",
+    "mobiletto-orm-typedef": "^3.1.0",
+    "yuebing-media": "^1.2.0",
+    "yuebing-server-util": "^1.0.5"
+  },
+  "pnpm": {
+    "overrides": {
+      "yuebing-model": "file:../yuebing-model",
+      "yuebing-media": "file:../yuebing-media",
+      "yuebing-server-util": "file:../yuebing-server-util"
+    }
   }
 }

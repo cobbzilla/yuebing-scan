@@ -1,14 +1,7 @@
-import { sleep, ZillaClock } from "zilla-util";
+import { ZillaClock } from "zilla-util";
 import { MobilettoLogger } from "mobiletto-common";
 import { MobilettoConnection } from "mobiletto-base";
-import {
-    DestinationType,
-    MediaProfileType,
-    MediaType,
-    PROFILE_SORT_PRIORITY,
-    ProfileJobType,
-    SourceAssetType,
-} from "yuebing-model";
+import { MediaProfileType, PROFILE_SORT_PRIORITY, ProfileJobType, SourceAssetType } from "yuebing-model";
 import {
     applyProfile,
     ApplyProfileResponse,
@@ -135,21 +128,21 @@ export const analyzeAsset = async (
         analyzer.config.logger.warn("transformAsset: no result.response returned from execTransform");
         return null;
     }
-    const existingAnalysis = await profileJobRepo.safeFindById(jobName);
+    const existingAnalysis = await profileJobRepo.safeFindById(analyzer.caller, jobName);
     if (existingAnalysis) {
         analyzer.config.logger.info(
             `analyze: updating analysis profileJob: ${JSON.stringify(job)} (previous=${JSON.stringify(
                 existingAnalysis,
             )})`,
         );
-        await profileJobRepo.update(job);
+        await profileJobRepo.update(analyzer.caller, job);
     } else {
         analyzer.config.logger.info(`analyze: creating analysis profileJob: ${JSON.stringify(job)}`);
-        await profileJobRepo.create(job);
+        await profileJobRepo.create(analyzer.caller, job);
     }
     if (result.response.upload) {
         const destRepo = analyzer.config.destinationRepo();
-        const destinations = (await destRepo.safeFindBy("assets", true)) as DestinationType[];
+        const destinations = (await destRepo.safeFindBy(analyzer.caller, "assets", true)).objects || [];
         if (!destinations || destinations.length === 0) {
             analyzer.config.logger.error("analyze: no destinations!");
         } else {
@@ -165,6 +158,7 @@ export const analyzeSourceAsset = async (analyzer: YbAnalyzer, sourceAsset: Sour
         sourceAsset,
         analyzer.config.sourceRepo(),
         analyzer.clock,
+        analyzer.caller,
     );
     if (!downloadResult) return false; // should not happen
     const downloaded = downloadResult.outfile;
@@ -172,7 +166,7 @@ export const analyzeSourceAsset = async (analyzer: YbAnalyzer, sourceAsset: Sour
     // which media types are interested in this file?
     const mediaRepo = analyzer.config.mediaRepo();
     const mediaProfileRepo = analyzer.config.mediaProfileRepo();
-    const medias = (await mediaRepo.safeFindBy("ext", fileExtWithoutDot(downloaded))) as MediaType[];
+    const medias = (await mediaRepo.safeFindBy(analyzer.caller, "ext", fileExtWithoutDot(downloaded))).objects || [];
     const analysisProfiles: ParsedProfile[] = [];
     const transformProfiles: ParsedProfile[] = [];
 
@@ -189,7 +183,7 @@ export const analyzeSourceAsset = async (analyzer: YbAnalyzer, sourceAsset: Sour
     }
 
     for (const m of medias) {
-        const mainProfiles = (await mediaProfileRepo.safeFindBy("media", m.name)) as MediaProfileType[];
+        const mainProfiles = (await mediaProfileRepo.safeFindBy(analyzer.caller, "media", m.name)).objects || [];
         await addProfiles(mainProfiles);
     }
 
@@ -211,7 +205,7 @@ export const analyzeSourceAsset = async (analyzer: YbAnalyzer, sourceAsset: Sour
     const jobRepo = analyzer.config.profileJobRepo();
     for (const transformProfile of transformProfiles.sort(PROFILE_SORT_PRIORITY)) {
         const jobName = profileJobName(sourceAsset, transformProfile);
-        const foundJob = await jobRepo.safeFindById(jobName);
+        const foundJob = await jobRepo.safeFindById(analyzer.caller, jobName);
         if (!foundJob) {
             const profileJob: ProfileJobType = {
                 name: jobName,
@@ -221,23 +215,14 @@ export const analyzeSourceAsset = async (analyzer: YbAnalyzer, sourceAsset: Sour
                 asset: sourceAsset.name,
             };
             analyzer.config.logger.info(`analyze: creating transform profileJob: ${JSON.stringify(profileJob)}`);
-            await jobRepo.create(profileJob);
+            await jobRepo.create(analyzer.caller, profileJob);
         }
     }
 
-    // wait for all jobs to finish
-    const jobsDone: Record<string, boolean> = {};
-    transformProfiles.forEach((p) => (jobsDone[p.name] = false));
-    while (Object.values(jobsDone).filter((o) => o).length < transformProfiles.length) {
-        await sleep(analyzer.analyzerPollInterval);
-        const jobs = (await jobRepo.safeFindBy("asset", sourceAsset.name)) as ProfileJobType[];
-        if (jobs && jobs.length > 0) {
-            for (const job of jobs) {
-                if (job.finished) {
-                    jobsDone[job.name] = true;
-                }
-            }
-        }
-    }
+    // The transform jobs created above belong to the transformer/uploader daemons;
+    // the analyzer's work on this asset is done once they exist. The old wait-for-
+    // transforms loop had broken bookkeeping and could hang this worker forever on a
+    // permanently-failing transform job (REVIEW.md SC2), so the asset is marked
+    // finished as soon as analysis is complete and the transform jobs are queued.
     return true;
 };

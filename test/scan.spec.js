@@ -1,6 +1,6 @@
 import { before, after, describe, it } from "mocha";
 import { expect } from "chai";
-import { cleanupTest, newTest, waitForNonemptyQuery } from "./setup.js";
+import { allObjects, cleanupTest, newTest, TEST_CALLER, waitForNonemptyQuery } from "./setup.js";
 
 let test;
 
@@ -12,7 +12,7 @@ describe("scan test", async () => {
     it("should scan a directory and discover an asset", async () => {
         // wait for scanner to create sourceAsset with status==pending
         const scanned = await waitForNonemptyQuery(
-            () => test.sourceAssetRepo.findAll(),
+            () => allObjects(test.sourceAssetRepo.findAll(TEST_CALLER)),
             (a) => a.status === "pending",
         );
         expect(scanned).is.not.null;

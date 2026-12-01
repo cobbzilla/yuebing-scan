@@ -1,12 +1,13 @@
 import { nap, timestampAsYYYYMMDDHHmmSS } from "zilla-util";
-import { LibraryScanType, LibraryType } from "yuebing-model";
+import { LibraryScanType } from "yuebing-model";
 import { YbScanner } from "./ybScanner.js";
 import { MobilettoOrmPredicate } from "mobiletto-orm-typedef";
 
 // purge old scans that are more than a week old
 const EXPIRE_OLD_SCAN_TIMEOUT = 1000 * 60 * 60 * 24 * 7;
 
-const SCAN_NAP_TIMEOUT = 1000 * 10;
+// how often the nap loop checks the wake alarm; keep it short so stop()/awaken() are responsive
+const SCAN_NAP_CHECK = 1000;
 
 const ybScanLoopInit = async (ybScan: YbScanner) => {
     const libraryScanRepo = ybScan.config.libraryScanRepo();
@@ -14,22 +15,24 @@ const ybScanLoopInit = async (ybScan: YbScanner) => {
     const expiration = now - EXPIRE_OLD_SCAN_TIMEOUT;
 
     // purge scans that finished a long time ago
-    const finishedScans = (await libraryScanRepo.safeFindBy("status", "finished")) as LibraryScanType[];
+    const finishedScans = (await libraryScanRepo.safeFindBy(ybScan.caller, "status", "finished")).objects || [];
     for (const scan of finishedScans) {
         if (!scan.finished || scan.finished < expiration) {
-            await libraryScanRepo.purge(scan, { force: true });
+            await libraryScanRepo.purge(ybScan.caller, scan, { force: true });
         }
     }
 
-    // find scans that started but didn't finish, mark them as errors or purge them if old enough
-    const startedScans = (await libraryScanRepo.safeFindBy("status", "started")) as LibraryScanType[];
+    // find scans that started but didn't finish: purge them if very old, and repair
+    // (mark finished+error) ONLY the ones this node owns -- another node's recent
+    // "started" scan may be actively running (REVIEW.md SC7)
+    const startedScans = (await libraryScanRepo.safeFindBy(ybScan.caller, "status", "started")).objects || [];
     for (const scan of startedScans) {
         if (!scan.started || scan.started < expiration) {
-            await libraryScanRepo.purge(scan, { force: true });
-        } else {
+            await libraryScanRepo.purge(ybScan.caller, scan, { force: true });
+        } else if (scan.owner === ybScan.config.systemName) {
             scan.status = "finished";
             scan.errorCount = scan.errorCount ? scan.errorCount + 1 : 1;
-            await libraryScanRepo.update(scan);
+            await libraryScanRepo.update(ybScan.caller, scan);
         }
     }
 };
@@ -41,7 +44,7 @@ export const ybScanLoop = async (ybScan: YbScanner) => {
         while (!ybScan.stopping) {
             if (!first) {
                 ybScan.config.logger.info(`scanLoop: first==false; napping for ${scanPollInterval}`);
-                await nap(ybScan.clock, ybScan.napAlarm, scanPollInterval, SCAN_NAP_TIMEOUT);
+                await nap(ybScan.clock, ybScan.napAlarm, scanPollInterval, SCAN_NAP_CHECK);
                 if (ybScan.napAlarm.wake) {
                     ybScan.config.logger.info("scanLoop: awoke from nap because napAlarm.wake was set");
                 } else {
@@ -59,9 +62,11 @@ export const ybScanLoop = async (ybScan: YbScanner) => {
             const libraryScanRepo = ybScan.config.libraryScanRepo();
             const predicate: MobilettoOrmPredicate = (s) => s.scheduled && s.scheduled < ybScan.clock.now();
             const pendingScans = (
-                (await libraryScanRepo.safeFindBy("status", "pending", {
-                    predicate,
-                })) as LibraryScanType[]
+                (
+                    await libraryScanRepo.safeFindBy(ybScan.caller, "status", "pending", {
+                        predicate,
+                    })
+                ).objects || []
             ).sort((s1, s2) => s1.scheduled - s2.scheduled);
 
             // run pending scans
@@ -75,7 +80,7 @@ export const ybScanLoop = async (ybScan: YbScanner) => {
 
             // is auto-scanning enabled in the local config?
             try {
-                const cfg = await ybScan.config.localConfigRepo().findSingleton();
+                const cfg = await ybScan.config.localConfigRepo().findSingleton(ybScan.caller);
                 if (cfg.scanPollInterval) {
                     // local config can change, update poll interval when we reload local config
                     scanPollInterval = cfg.scanPollInterval;
@@ -91,7 +96,8 @@ export const ybScanLoop = async (ybScan: YbScanner) => {
             }
 
             // find libraries with scanning enabled, schedule pending scans
-            const libraries = (await ybScan.config.libraryRepo().safeFindBy("autoscanEnabled", true)) as LibraryType[];
+            const libraries =
+                (await ybScan.config.libraryRepo().safeFindBy(ybScan.caller, "autoscanEnabled", true)).objects || [];
             for (const lib of libraries) {
                 if (ybScan.stopping) break;
 
@@ -107,9 +113,12 @@ export const ybScanLoop = async (ybScan: YbScanner) => {
                         s.status === "pending" &&
                         typeof s.scheduled === "number" &&
                         s.scheduled > ybScan.clock.now();
-                    const pendingIntervalScans = (await libraryScanRepo.safeFindBy("library", lib.name, {
-                        predicate,
-                    })) as LibraryScanType[];
+                    const pendingIntervalScans =
+                        (
+                            await libraryScanRepo.safeFindBy(ybScan.caller, "library", lib.name, {
+                                predicate,
+                            })
+                        ).objects || [];
                     if (ybScan.stopping) break;
 
                     if (pendingIntervalScans.length === 0) {
@@ -123,7 +132,7 @@ export const ybScanLoop = async (ybScan: YbScanner) => {
                             status: "pending",
                             scheduled: scheduleTime,
                         };
-                        await libraryScanRepo.create(newScan);
+                        await libraryScanRepo.create(ybScan.caller, newScan);
                     }
                 } catch (e) {
                     ybScan.config.logger.error(`scanLoop: scanLibrary lib=${lib.name} error=${e}`);
